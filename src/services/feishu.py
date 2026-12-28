@@ -16,6 +16,24 @@ def _markdown(content: str) -> dict[str, str]:
     return {"tag": "markdown", "content": content}
 
 
+def _truncate_panel(content: str, limit: int = 900) -> str:
+    """Cap a collapsible panel's body at *limit* characters.
+
+    Feishu rejects custom-robot bodies over ~20KB; a 15-item day renders well
+    past that.  Split on item headings so truncation drops whole later panels'
+    worth of content instead of cutting mid-sentence, and point readers at the
+    hosted digest for the full text.
+    """
+    cleaned = clean_app_summary_markdown(content)
+    if len(cleaned) <= limit:
+        return cleaned
+    cut = cleaned[:limit]
+    marker = "\n\n###"
+    if marker in cut:
+        cut = cut.rsplit(marker, 1)[0]
+    return cut.rstrip() + "\n\n……全文见站点"
+
+
 def _collapsible_panel(title: str, content: str) -> dict[str, Any]:
     return {
         "tag": "collapsible_panel",
@@ -89,6 +107,10 @@ def build_collapsible_message(
                 title=view_item.title,
                 score=view_item.score,
             )
+            # Feishu custom robots reject request bodies over ~20KB; cap each
+            # panel so the whole card stays comfortably under the limit. The
+            # full text remains on the hosted digest site.
+            content = _truncate_panel(content, limit=600)
             elements.append(_collapsible_panel(panel_title, content))
 
     card = {
