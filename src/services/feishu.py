@@ -1,5 +1,6 @@
 """Feishu/Lark collapsible daily summary cards."""
 
+import json
 from typing import Any
 
 from ..ai.localization import get_labels
@@ -90,35 +91,45 @@ def build_collapsible_message(
     labels = get_labels(lang)
     title = labels["title_collapsible"].format(date=date)
     overview = _overview(labels, date, len(important_items), all_items_count)
-    elements: list[dict[str, Any]] = [_markdown(overview)]
 
-    view = summarizer.build_view(important_items, lang)
-    for group in view.groups:
-        elements.append(_markdown(f"## {group.name}"))
-        for view_item in group.items:
-            panel_title = f"{view_item.index}. {view_item.title}"
-            if view_item.score != "?":
-                panel_title += f" ⭐️ {view_item.score}/10"
-            content = summarizer.generate_webhook_item(
-                view_item.item,
-                language=lang,
-                index=view_item.index,
-                total=view_item.group_count,
-                title=view_item.title,
-                score=view_item.score,
-            )
-            # Feishu custom robots reject request bodies over ~20KB; cap each
-            # panel so the whole card stays comfortably under the limit. The
-            # full text remains on the hosted digest site.
-            content = _truncate_panel(content, limit=600)
-            elements.append(_collapsible_panel(panel_title, content))
+    def _elements(limit: int) -> list[dict[str, Any]]:
+        elements: list[dict[str, Any]] = [_markdown(overview)]
+        view = summarizer.build_view(important_items, lang)
+        for group in view.groups:
+            elements.append(_markdown(f"## {group.name}"))
+            for view_item in group.items:
+                panel_title = f"{view_item.index}. {view_item.title}"
+                if view_item.score != "?":
+                    panel_title += f" ⭐️ {view_item.score}/10"
+                content = summarizer.generate_webhook_item(
+                    view_item.item,
+                    language=lang,
+                    index=view_item.index,
+                    total=view_item.group_count,
+                    title=view_item.title,
+                    score=view_item.score,
+                )
+                # Feishu custom robots reject request bodies over ~20KB; cap
+                # each panel and verify the serialized size below. The full
+                # text remains on the hosted digest site.
+                content = _truncate_panel(content, limit=limit)
+                elements.append(_collapsible_panel(panel_title, content))
+        return elements
 
-    card = {
-        "schema": "2.0",
-        "config": {"wide_screen_mode": True, "update_multi": True},
-        "header": {"title": _text(title), "template": "blue"},
-        "body": {"elements": elements},
-    }
+    # Serialize the whole body and shrink panels until it fits, so any day's
+    # volume (and any upstream content change) stays under the robot limit.
+    card: dict[str, Any] | None = None
+    for limit in (600, 450, 350, 250, 180, 120):
+        card = {
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True, "update_multi": True},
+            "header": {"title": _text(title), "template": "blue"},
+            "body": {"elements": _elements(limit)},
+        }
+        body = json.dumps({"msg_type": "interactive", "card": card}, ensure_ascii=False)
+        if len(body.encode("utf-8")) <= 18_000:
+            break
+    assert card is not None
     return {
         "message_title": title,
         "message_kind": "collapsible",
